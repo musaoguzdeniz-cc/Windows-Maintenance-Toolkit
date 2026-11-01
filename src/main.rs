@@ -10,9 +10,12 @@ use config::AppSettings;
 use eframe::egui::{self, Color32, RichText};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 use system::{Event, Severity};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const BG: Color32 = Color32::from_rgb(7, 7, 10);
@@ -33,6 +36,8 @@ struct Toolkit {
     busy: Option<&'static str>,
     pending: Option<ToolSpec>,
     tray: Option<TrayIcon>,
+    exit_requested: Arc<AtomicBool>,
+    restore_requested: Arc<AtomicBool>,
 }
 
 impl Toolkit {
@@ -44,6 +49,8 @@ impl Toolkit {
         context.egui_ctx.set_visuals(visuals);
         let settings = AppSettings::load();
         let (tx, rx) = mpsc::channel();
+        let exit_requested = Arc::new(AtomicBool::new(false));
+        let restore_requested = Arc::new(AtomicBool::new(false));
         let mut app = Self {
             settings,
             page: "dashboard",
@@ -55,9 +62,12 @@ impl Toolkit {
             busy: None,
             pending: None,
             tray: None,
+            exit_requested: exit_requested.clone(),
+            restore_requested: restore_requested.clone(),
         };
         let icon = tray_icon_image();
         let tray_ctx = context.egui_ctx.clone();
+        let click_restore = restore_requested.clone();
         TrayIconEvent::set_event_handler(Some(move |event| {
             if matches!(
                 event,
@@ -69,16 +79,36 @@ impl Toolkit {
                     ..
                 }
             ) {
+                click_restore.store(true, Ordering::SeqCst);
                 tray_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 tray_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 tray_ctx.request_repaint();
             }
         }));
-        match TrayIconBuilder::new()
+        let menu_ctx = context.egui_ctx.clone();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            if event.id == "show" {
+                restore_requested.store(true, Ordering::SeqCst);
+                menu_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                menu_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            } else if event.id == "quit" {
+                exit_requested.store(true, Ordering::SeqCst);
+                menu_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                menu_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            menu_ctx.request_repaint();
+        }));
+        let menu = Menu::with_items(&[
+            &MenuItem::with_id("show", "Show", true, None),
+            &MenuItem::with_id("quit", "Exit", true, None),
+        ]);
+        let mut builder = TrayIconBuilder::new()
             .with_icon(icon)
-            .with_tooltip("Windows Maintenance Toolkit")
-            .build()
-        {
+            .with_tooltip("Windows Maintenance Toolkit");
+        if let Ok(menu) = menu {
+            builder = builder.with_menu(Box::new(menu));
+        }
+        match builder.build() {
             Ok(tray) => {
                 let _ = tray.set_visible(false);
                 app.tray = Some(tray);
@@ -322,6 +352,9 @@ impl Toolkit {
                         Color32::from_rgb(91, 195, 133)
                     }),
                 );
+                if self.busy.is_some() && self.settings.animations {
+                    ui.spinner();
+                }
                 let mut tr = self.tr();
                 egui::ComboBox::from_id_salt("language")
                     .selected_text(if tr { "Türkçe" } else { "English" })
@@ -543,7 +576,19 @@ impl eframe::App for Toolkit {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.pump();
         if let Some(tray) = &self.tray {
+            let restoring = self.restore_requested.swap(false, Ordering::SeqCst);
+            let closing = ui.ctx().input(|input| input.viewport().close_requested());
             if self.settings.minimize_to_tray
+                && !self.exit_requested.load(Ordering::SeqCst)
+                && closing
+            {
+                let _ = tray.set_visible(true);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else if self.settings.minimize_to_tray
+                && !restoring
                 && ui
                     .ctx()
                     .input(|input| input.viewport().minimized == Some(true))

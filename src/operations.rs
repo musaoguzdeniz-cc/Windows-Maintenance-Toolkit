@@ -1,6 +1,7 @@
 use crate::catalog::ToolSpec;
 use crate::system::{Event, Severity, run_command, run_powershell, send_log};
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Sender;
@@ -205,7 +206,10 @@ fn temp_cleanup(tx: &Sender<Event>) -> Result<bool, String> {
     let mut count = 0u64;
     let mut bytes = 0u64;
     for root in roots {
-        if !root.is_dir() {
+        let Ok(root_metadata) = fs::symlink_metadata(&root) else {
+            continue;
+        };
+        if !root_metadata.is_dir() || is_reparse(&root_metadata) {
             continue;
         }
         let mut stack = vec![root.clone()];
@@ -220,7 +224,7 @@ fn temp_cleanup(tx: &Sender<Event>) -> Result<bool, String> {
                     Ok(metadata) => metadata,
                     Err(_) => continue,
                 };
-                if metadata.file_type().is_symlink() {
+                if is_reparse(&metadata) {
                     continue;
                 }
                 if metadata.is_dir() {
@@ -249,6 +253,10 @@ fn temp_cleanup(tx: &Sender<Event>) -> Result<bool, String> {
         ),
     );
     Ok(true)
+}
+
+fn is_reparse(metadata: &fs::Metadata) -> bool {
+    metadata.file_attributes() & 0x400 != 0
 }
 
 fn is_under(path: &Path, root: &Path) -> bool {

@@ -20,7 +20,7 @@ The program keeps the existing settings and log location at `%LOCALAPPDATA%\Barr
 
 - Live EN/TR language selection and system dashboard with CPU, GPU, RAM, disks, Windows build, uptime, BIOS/UEFI, Secure Boot, TPM, virtualization, Defender, and firewall data
 - SFC, DISM, CHKDSK, full health checks, temporary file cleanup, Windows Update cache repair, restore points, network tests, and Windows management consoles
-- Actual exit codes and output in timestamped logs, export, configurable retention, single operation at a time, risk confirmations, and optional restore points
+- Actual exit codes and output in timestamped logs, export, configurable retention, single operation at a time, risk confirmations, optional restore points, and minimize to tray
 - No synthetic health percentage or automatic disabling of critical services
 
 **Risk:** SFC, DISM, cleanup, network reset and Windows Update repair can change the system and may take time. The interface shows the command before you run it. Windows Update repair clears only the `SoftwareDistribution\Download` cache after checking its path, then attempts to restart the update services even if clearing fails.
