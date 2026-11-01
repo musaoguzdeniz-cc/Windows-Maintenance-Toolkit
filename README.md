@@ -1,49 +1,42 @@
 # Windows Maintenance Toolkit
 
-**Barracuda Systems** presents a bilingual Windows 10/11 maintenance, repair, security and diagnostics command center. Version 2 uses an obsidian-black interface with crimson neon accents, transparent command execution, risk labels and evidence-backed health reporting.
+Barracuda Systems' bilingual Windows 10/11 maintenance and diagnostics desktop application is implemented in Rust. It retains the obsidian and crimson interface, system dashboard, risk labels, confirmations, activity logs, and the Windows tools from version 2.
 
-## Highlights
+## Build and run
 
-- English / Turkish live language selector
-- Comprehensive dashboard: CPU, GPU, RAM, disks, network, Windows build, uptime, motherboard, BIOS/UEFI, Secure Boot, TPM, virtualization, computer/user identity, Defender and firewall state
-- Category navigation: Dashboard, System Repair, Cleanup, Network, Optimization, Diagnostics, Security, System Info, Startup & Services, Windows Update, Restore & Recovery, Utilities / Scheduler, Logs, Settings and About
-- Preserved tools: SFC, DISM CheckHealth / ScanHealth / RestoreHealth, CHKDSK, Flush DNS, Reset Winsock, Temp Cleanup, System Info and Full Health Check
-- Additional safe tools: restore points, startup inventory, controlled Services console, Windows Update cache repair, Disk Cleanup, ping, traceroute, DNS/gateway tests, power-plan selection and Windows system-console shortcuts
-- `SAFE`, `CAUTION` and `RESTART REQUIRED` labels, confirmation prompts and optional automatic restore points
-- Single-operation guard, running state and progress indication
-- Persistent activity logs with timestamps, severity, exit codes, export, clear and configurable retention
-- Full Health Check derives `HEALTHY` / `ATTENTION REQUIRED` from actual DISM, SFC and CHKDSK results. It never invents a health percentage.
-- No random debloat and no automatic disabling of critical services
-
-## Download and build
-
-GitHub Actions builds and verifies a self-contained Windows x64 single-file executable on pushes and pull requests targeting `main`. Download the `Windows-Maintenance-Toolkit-win-x64` artifact from a successful **Build Windows EXE** run.
+Use stable Rust for Windows x64:
 
 ```powershell
-dotnet publish .\src\WindowsMaintenanceToolkit\WindowsMaintenanceToolkit.csproj `
-  -c Release -r win-x64 --self-contained true `
-  -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+cargo test --locked
+cargo build --release --locked
+.\target\release\WindowsMaintenanceToolkit.exe
 ```
 
-Requirements: Windows 10/11 x64 and UAC administrator approval. DISM RestoreHealth may use Windows Update. Network reset and Windows Update repair can require a restart.
+The Release EXE embeds a Windows manifest requesting administrator rights, as the original app did. Accept the Windows UAC prompt to run it. You can download a built EXE from the successful **Build Windows Rust EXE** workflow's `Windows-Maintenance-Toolkit-Rust-win-x64` artifact.
+
+The program keeps the existing settings and log location at `%LOCALAPPDATA%\Barracuda Systems\Windows Maintenance Toolkit`. Existing `settings.json` values are read using their original field names. The old C# code is retained in Git history; Rust is the build source.
+
+## Features
+
+- Live EN/TR language selection and system dashboard with CPU, GPU, RAM, disks, Windows build, uptime, BIOS/UEFI, Secure Boot, TPM, virtualization, Defender, and firewall data
+- SFC, DISM, CHKDSK, full health checks, temporary file cleanup, Windows Update cache repair, restore points, network tests, and Windows management consoles
+- Actual exit codes and output in timestamped logs, export, configurable retention, single operation at a time, risk confirmations, and optional restore points
+- No synthetic health percentage or automatic disabling of critical services
+
+**Risk:** SFC, DISM, cleanup, network reset and Windows Update repair can change the system and may take time. The interface shows the command before you run it. Windows Update repair clears only the `SoftwareDistribution\Download` cache after checking its path, then attempts to restart the update services even if clearing fails.
 
 ---
 
 # Türkçe
 
-**Barracuda Systems** tarafından geliştirilen Windows Maintenance Toolkit; Windows 10/11 için çift dilli bakım, onarım, güvenlik ve tanılama komuta merkezidir. Obsidian siyah arayüzü crimson neon vurgularla birleştirir; çalıştırılan komutları açıkça gösterir ve riskli işlemleri onaya bağlar.
+Windows Maintenance Toolkit artık Rust ile yazılmış bir Windows 10/11 masaüstü uygulamasıdır. Obsidian siyah ve crimson arayüzü, Türkçe/İngilizce seçimi, sistem bilgileri, onarım ve tanılama araçları, risk uyarıları ve günlükleri korunur.
 
-## Öne çıkanlar
+```powershell
+cargo test --locked
+cargo build --release --locked
+.\target\release\WindowsMaintenanceToolkit.exe
+```
 
-- Sağ üstte anlık İngilizce / Türkçe dil seçimi
-- CPU, GPU, RAM, diskler, ağ, Windows sürümü/build, uptime, anakart, BIOS/UEFI, Secure Boot, TPM, sanallaştırma, bilgisayar/kullanıcı, Defender ve güvenlik duvarı bilgilerini gösteren kapsamlı Dashboard
-- Sistem Onarımı, Temizlik, Ağ, Optimizasyon, Tanılama, Güvenlik, Sistem Bilgisi, Başlangıç ve Hizmetler, Windows Update, Geri Yükleme ve Kurtarma, Araçlar / Zamanlayıcı, Günlükler, Ayarlar ve Hakkında bölümleri
-- SFC, DISM, CHKDSK, ağ testleri, restore point, Update onarımı, temizlik ve Windows yönetim kısayolları
-- `GÜVENLİ`, `DİKKAT` ve `YENİDEN BAŞLATMA GEREKLİ` etiketleri; onay pencereleri ve isteğe bağlı otomatik geri yükleme noktası
-- Zaman, seviye ve exit code içeren kalıcı günlükler; temizleme, dışa aktarma ve saklama süresi ayarı
-- Full Health Check yalnızca gerçek DISM, SFC ve CHKDSK sonuçlarından durum üretir; uydurma sağlık yüzdesi kullanmaz.
-- Rastgele debloat uygulanmaz ve kritik servisler otomatik kapatılmaz.
+Release EXE önceki sürüm gibi Windows yönetici izni ister. GitHub Actions'ın başarılı **Build Windows Rust EXE** çalışmasından `Windows-Maintenance-Toolkit-Rust-win-x64` dosyasını indirebilirsiniz. Önceki ayarlar ve günlükler aynı `%LOCALAPPDATA%\Barracuda Systems\Windows Maintenance Toolkit` konumunda kalır.
 
-GitHub Actions, `main` dalına yönelik push ve pull requestlerde self-contained Windows x64 tek dosya EXE üretir ve doğrular. Başarılı **Build Windows EXE** çalışmasından `Windows-Maintenance-Toolkit-win-x64` artifact’i indirilebilir.
-
-Gereksinimler: Windows 10/11 x64 ve UAC yönetici onayı.
+SFC, DISM, temizlik, ağ sıfırlama ve Windows Update onarımı sistemi değiştirebilir. İşlemi başlatmadan önce arayüzde komut ve risk düzeyi gösterilir. Tam Sağlık Denetimi yalnızca gerçek komut sonuçlarını kullanır; yapay sağlık yüzdesi üretmez.

@@ -1,10 +1,10 @@
-name: Build Windows EXE
+name: Build Windows Rust EXE
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,40 +12,23 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
-
+    runs-on: windows-2025
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Restore
-        run: dotnet restore src/WindowsMaintenanceToolkit/WindowsMaintenanceToolkit.csproj
-
-      - name: Publish single-file EXE
-        run: >-
-          dotnet publish src/WindowsMaintenanceToolkit/WindowsMaintenanceToolkit.csproj
-          -c Release
-          -r win-x64
-          --self-contained true
-          -p:PublishSingleFile=true
-          -p:EnableCompressionInSingleFile=true
-          -o publish
-
-      - name: Verify published executable
+      - uses: actions/checkout@v4
+      - name: Check source
+        run: cargo check --locked
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build Windows EXE
+        run: cargo build --release --locked
+      - name: Verify executable
         shell: pwsh
         run: |
-          $exe = Get-Item publish/WindowsMaintenanceToolkit.exe
-          if ($exe.Length -lt 1MB) { throw "Published executable is unexpectedly small." }
+          $exe = Get-Item target/release/WindowsMaintenanceToolkit.exe
+          if ($exe.Length -lt 1MB) { throw "EXE is unexpectedly small." }
           Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List
-
-      - name: Upload EXE artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Windows-Maintenance-Toolkit-win-x64
-          path: publish/WindowsMaintenanceToolkit.exe
+          name: Windows-Maintenance-Toolkit-Rust-win-x64
+          path: target/release/WindowsMaintenanceToolkit.exe
           if-no-files-found: error
