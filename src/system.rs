@@ -31,6 +31,9 @@ pub enum Event {
     Log(Severity, String, Option<i32>),
     Snapshot(Result<Vec<(String, String)>, String>),
     Finished(&'static str, bool),
+    CleanupPreview(Vec<crate::operations::CleanupGroup>),
+    RepairStep(usize, String, String),
+    RepairExit(i32),
 }
 
 pub fn send_log(tx: &Sender<Event>, severity: Severity, text: impl Into<String>) {
@@ -55,6 +58,24 @@ fn read_stream<R: Read>(stream: R, tx: Sender<Event>, severity: Severity) {
                     .trim_end_matches(['\r', '\n'])
                     .to_owned();
                 if !text.trim().is_empty() {
+                    if let Some(marker) = text.strip_prefix("BARRACUDA_UPDATE|") {
+                        let parts: Vec<_> = marker.splitn(3, '|').collect();
+                        if let [index, state, detail] = parts.as_slice()
+                            && let Ok(index) = index.parse()
+                        {
+                            let _ = tx.send(Event::RepairStep(
+                                index,
+                                (*state).to_owned(),
+                                (*detail).to_owned(),
+                            ));
+                            send_log(
+                                &tx,
+                                severity,
+                                format!("Windows Update step {} · {state} {detail}", index + 1),
+                            );
+                            continue;
+                        }
+                    }
                     send_log(&tx, severity, text);
                 }
             }
@@ -106,6 +127,21 @@ pub fn run_powershell(script: &str, display: &str, tx: &Sender<Event>) -> Result
         display,
         tx,
     )
+}
+
+pub fn run_repair(script: &str, tx: &Sender<Event>) -> Result<i32, String> {
+    let code = run_powershell(script, "Repair Windows Update cache", tx)?;
+    let _ = tx.send(Event::RepairExit(code));
+    let _ = tx.send(Event::Log(
+        if code == 0 {
+            Severity::Success
+        } else {
+            Severity::Error
+        },
+        "Windows Update repair".to_owned(),
+        Some(code),
+    ));
+    Ok(code)
 }
 
 pub fn start_snapshot(tx: Sender<Event>) {

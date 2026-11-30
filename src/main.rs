@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod theme;
+
+const THEME_APP: &str = "Windows Maintenance Toolkit";
+
 mod catalog;
 mod config;
 mod operations;
@@ -7,7 +11,7 @@ mod system;
 
 use catalog::{PAGES, Risk, TOOLS, ToolSpec, label, page_label, risk_label};
 use config::AppSettings;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::sync::Arc;
@@ -17,13 +21,6 @@ use std::time::Duration;
 use system::{Event, Severity};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
-
-const BG: Color32 = Color32::from_rgb(7, 7, 10);
-const SIDE: Color32 = Color32::from_rgb(12, 10, 14);
-const PANEL: Color32 = Color32::from_rgb(20, 16, 21);
-const CRIMSON: Color32 = Color32::from_rgb(225, 18, 52);
-const TEXT: Color32 = Color32::from_rgb(244, 238, 241);
-const MUTED: Color32 = Color32::from_rgb(155, 139, 146);
 
 struct Toolkit {
     settings: AppSettings,
@@ -35,6 +32,10 @@ struct Toolkit {
     rx: Receiver<Event>,
     busy: Option<&'static str>,
     pending: Option<ToolSpec>,
+    cleanup_preview: Option<Vec<operations::CleanupGroup>>,
+    preview_loading: bool,
+    repair_steps: [(String, String); 4],
+    repair_exit: Option<i32>,
     tray: Option<TrayIcon>,
     exit_requested: Arc<AtomicBool>,
     restore_requested: Arc<AtomicBool>,
@@ -42,11 +43,7 @@ struct Toolkit {
 
 impl Toolkit {
     fn new(context: &eframe::CreationContext<'_>) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG;
-        visuals.window_fill = PANEL;
-        visuals.override_text_color = Some(TEXT);
-        context.egui_ctx.set_visuals(visuals);
+        theme::load(&context.egui_ctx, THEME_APP);
         let settings = AppSettings::load();
         let (tx, rx) = mpsc::channel();
         let exit_requested = Arc::new(AtomicBool::new(false));
@@ -61,6 +58,10 @@ impl Toolkit {
             rx,
             busy: None,
             pending: None,
+            cleanup_preview: None,
+            preview_loading: false,
+            repair_steps: Default::default(),
+            repair_exit: None,
             tray: None,
             exit_requested: exit_requested.clone(),
             restore_requested: restore_requested.clone(),
@@ -196,6 +197,17 @@ impl Toolkit {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Log(severity, message, code) => self.log(severity, message, code),
+                Event::CleanupPreview(groups) => {
+                    self.busy = None;
+                    self.preview_loading = false;
+                    self.cleanup_preview = Some(groups);
+                }
+                Event::RepairStep(index, state, detail) => {
+                    if let Some(step) = self.repair_steps.get_mut(index) {
+                        *step = (state, detail);
+                    }
+                }
+                Event::RepairExit(code) => self.repair_exit = Some(code),
                 Event::Snapshot(result) => {
                     self.snapshot_loading = false;
                     match result {
@@ -228,10 +240,15 @@ impl Toolkit {
     }
 
     fn run(&mut self, tool: ToolSpec) {
-        if self.busy.is_some() {
+        if self.busy.is_some() || self.pending.is_some() {
             return;
         }
-        if tool.risk != Risk::Safe && self.settings.confirm_risky_operations {
+        if tool.id == "temp_cleanup" {
+            self.pending = Some(tool);
+            self.busy = Some(tool.id);
+            self.preview_loading = true;
+            operations::preview_cleanup(self.tx.clone());
+        } else if tool.risk != Risk::Safe && self.settings.confirm_risky_operations {
             self.pending = Some(tool);
         } else {
             self.start(tool);
@@ -245,7 +262,16 @@ impl Toolkit {
             format!("Starting: {}", tool.name(self.tr())),
             None,
         );
-        operations::start_tool(tool, self.settings.auto_restore_point, self.tx.clone());
+        if tool.id == "update_repair" {
+            self.repair_steps = Default::default();
+            self.repair_exit = None;
+        }
+        operations::start_tool(
+            tool,
+            self.settings.auto_restore_point,
+            self.cleanup_preview.take().unwrap_or_default(),
+            self.tx.clone(),
+        );
     }
 
     fn save_settings(&mut self) {
@@ -273,43 +299,52 @@ impl Toolkit {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui.ctx());
         egui::Panel::left("sidebar")
             .exact_size(226.0)
             .frame(
                 egui::Frame::new()
-                    .fill(SIDE)
+                    .fill(colors.surface)
                     .inner_margin(egui::Margin::symmetric(14, 18)),
             )
             .show(ui, |ui| {
                 ui.label(
                     RichText::new("BARRACUDA")
-                        .color(CRIMSON)
+                        .color(colors.accent_text)
                         .size(21.0)
                         .strong(),
                 );
                 ui.label(
                     RichText::new("WINDOWS MAINTENANCE")
-                        .color(TEXT)
+                        .color(colors.text)
                         .size(12.0)
                         .strong(),
                 );
-                ui.label(RichText::new("TOOLKIT  /  RUST").color(MUTED).size(10.0));
+                ui.label(
+                    RichText::new("TOOLKIT  /  RUST")
+                        .color(colors.muted)
+                        .size(10.0),
+                );
                 ui.add_space(22.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for &page in PAGES {
                         let selected = self.page == page;
-                        let color = if selected { CRIMSON } else { MUTED };
+                        let color = if selected {
+                            colors.accent_text
+                        } else {
+                            colors.muted
+                        };
                         let button = egui::Button::new(
                             RichText::new(page_label(page, self.tr())).color(if selected {
-                                TEXT
+                                colors.text
                             } else {
                                 color
                             }),
                         )
                         .fill(if selected {
-                            Color32::from_rgb(65, 10, 25)
+                            colors.selected
                         } else {
-                            SIDE
+                            colors.surface
                         })
                         .frame(false)
                         .min_size(egui::vec2(194.0, 32.0));
@@ -325,17 +360,18 @@ impl Toolkit {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui.ctx());
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(page_label(self.page, self.tr()).to_uppercase())
-                        .color(TEXT)
+                        .color(colors.text)
                         .size(25.0)
                         .strong(),
                 );
                 ui.label(
                     RichText::new(label("subtitle", self.tr()))
-                        .color(MUTED)
+                        .color(colors.muted)
                         .size(12.0),
                 );
             });
@@ -347,9 +383,9 @@ impl Toolkit {
                 };
                 ui.label(
                     RichText::new(format!("● {text}")).color(if self.busy.is_some() {
-                        CRIMSON
+                        colors.accent_text
                     } else {
-                        Color32::from_rgb(91, 195, 133)
+                        colors.success
                     }),
                 );
                 if self.busy.is_some() && self.settings.animations {
@@ -374,6 +410,7 @@ impl Toolkit {
     }
 
     fn dashboard(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui.ctx());
         ui.horizontal(|ui| {
             if ui.button(label("refresh", self.tr())).clicked() {
                 self.refresh_snapshot();
@@ -393,11 +430,11 @@ impl Toolkit {
                     for (key, value) in snapshot {
                         ui.label(
                             RichText::new(key.to_uppercase())
-                                .color(CRIMSON)
+                                .color(colors.secondary_text)
                                 .size(11.0)
                                 .strong(),
                         );
-                        ui.label(RichText::new(value).color(TEXT).size(13.0));
+                        ui.label(RichText::new(value).color(colors.text).size(13.0));
                         ui.end_row();
                     }
                 });
@@ -405,6 +442,7 @@ impl Toolkit {
     }
 
     fn category(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui.ctx());
         let tools: Vec<_> = TOOLS
             .iter()
             .copied()
@@ -412,7 +450,7 @@ impl Toolkit {
             .collect();
         for tool in tools {
             egui::Frame::new()
-                .fill(PANEL)
+                .fill(colors.surface)
                 .corner_radius(8.0)
                 .inner_margin(egui::Margin::same(14))
                 .outer_margin(egui::Margin::symmetric(0, 4))
@@ -424,20 +462,23 @@ impl Toolkit {
                                 RichText::new(tool.name(self.tr()))
                                     .size(16.0)
                                     .strong()
-                                    .color(TEXT),
+                                    .color(colors.text),
                             );
-                            ui.label(RichText::new(tool.description(self.tr())).color(MUTED));
+                            ui.label(
+                                RichText::new(tool.description(self.tr())).color(colors.muted),
+                            );
                             ui.label(
                                 RichText::new(tool.preview)
                                     .monospace()
-                                    .color(Color32::from_rgb(185, 164, 171))
+                                    .color(colors.muted)
                                     .size(11.0),
                             );
                             ui.label(
                                 RichText::new(risk_label(tool.risk, self.tr()))
                                     .color(match tool.risk {
-                                        Risk::Safe => Color32::from_rgb(91, 195, 133),
-                                        _ => CRIMSON,
+                                        Risk::Safe => colors.success,
+                                        Risk::Caution => colors.warning,
+                                        _ => colors.error,
                                     })
                                     .size(11.0),
                             );
@@ -447,9 +488,10 @@ impl Toolkit {
                                 .add_enabled(
                                     self.busy.is_none(),
                                     egui::Button::new(
-                                        RichText::new(label("run", self.tr())).color(TEXT),
+                                        RichText::new(label("run", self.tr()))
+                                            .color(colors.on_accent),
                                     )
-                                    .fill(CRIMSON),
+                                    .fill(colors.accent),
                                 )
                                 .clicked()
                             {
@@ -462,11 +504,15 @@ impl Toolkit {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui.ctx());
         let tr = self.tr();
         egui::Frame::new()
-            .fill(PANEL)
+            .fill(colors.surface)
             .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
+                ui.heading(if tr { "Görünüm" } else { "Appearance" });
+                theme::picker(ui, THEME_APP, if tr { "Tema" } else { "Theme" });
+                ui.separator();
                 let mut changed = false;
                 changed |= ui
                     .checkbox(
@@ -547,6 +593,7 @@ impl Toolkit {
     }
 
     fn confirmation(&mut self, ctx: &egui::Context) {
+        let colors = theme::colors(ctx);
         let Some(tool) = self.pending else { return };
         let tr = self.tr();
         egui::Window::new(tool.name(tr))
@@ -554,14 +601,72 @@ impl Toolkit {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(label("confirm", tr));
-                ui.label(RichText::new(tool.preview).monospace().color(MUTED));
+                let mut can_run = true;
+                if tool.id == "temp_cleanup" {
+                    can_run = false;
+                    if self.preview_loading {
+                        ui.spinner();
+                        ui.label(if tr {
+                            "Klasörler taranıyor…"
+                        } else {
+                            "Scanning folders…"
+                        });
+                    }
+                    if let Some(groups) = &mut self.cleanup_preview {
+                        ui.label(if tr {
+                            "Temizlenecek klasörleri seç. Alan tahminidir."
+                        } else {
+                            "Choose folders to clean. Space is estimated."
+                        });
+                        for group in groups {
+                            let title = format!(
+                                "{} · {} {} · {:.1} MiB",
+                                group.root.display(),
+                                group.count(),
+                                if tr { "dosya" } else { "files" },
+                                group.bytes as f64 / 1_048_576.0
+                            );
+                            ui.add_enabled(
+                                group.count() > 0,
+                                egui::Checkbox::new(&mut group.selected, title),
+                            );
+                            if group.skipped > 0 {
+                                ui.weak(format!(
+                                    "{} · {}",
+                                    if tr {
+                                        "Taramada atlanan öğe"
+                                    } else {
+                                        "Skipped while scanning"
+                                    },
+                                    group.skipped
+                                ));
+                            }
+                            can_run |= group.selected && group.count() > 0;
+                        }
+                    }
+                } else {
+                    ui.label(label("confirm", tr));
+                    ui.label(RichText::new(tool.preview).monospace().color(colors.muted));
+                }
                 ui.horizontal(|ui| {
-                    if ui.button(label("cancel", tr)).clicked() {
+                    if ui
+                        .add_enabled(
+                            !self.preview_loading,
+                            egui::Button::new(label("cancel", tr)),
+                        )
+                        .clicked()
+                    {
                         self.pending = None;
+                        self.cleanup_preview = None;
                     }
                     if ui
-                        .add(egui::Button::new(label("run", tr)).fill(CRIMSON))
+                        .add_enabled(
+                            can_run,
+                            egui::Button::new(
+                                RichText::new(label("run", tr)).color(colors.on_accent),
+                            )
+                            .fill(colors.accent),
+                        )
                         .clicked()
                     {
                         self.pending = None;
@@ -570,10 +675,69 @@ impl Toolkit {
                 });
             });
     }
+
+    fn repair_progress(&self, ui: &mut egui::Ui) {
+        if self.repair_steps.iter().all(|(state, _)| state.is_empty())
+            && self.busy != Some("update_repair")
+            && self.repair_exit.is_none()
+        {
+            return;
+        }
+        let tr = self.tr();
+        let names = if tr {
+            [
+                "Güncelleme hizmetlerini durdur",
+                "İndirme önbelleğini temizle",
+                "Hizmetleri geri yükle",
+                "Yeniden başlatma durumunu kontrol et",
+            ]
+        } else {
+            [
+                "Stop update services",
+                "Clear the download cache",
+                "Restore services",
+                "Check restart status",
+            ]
+        };
+        ui.group(|ui| {
+            ui.strong(if tr {
+                "Windows Update onarımı"
+            } else {
+                "Windows Update repair"
+            });
+            for (index, (state, detail)) in self.repair_steps.iter().enumerate() {
+                let status = match (state.as_str(), tr) {
+                    ("running", true) => "Sürüyor",
+                    ("running", false) => "Running",
+                    ("done", true) => "Tamamlandı",
+                    ("done", false) => "Completed",
+                    ("failed", true) => "Başarısız",
+                    ("failed", false) => "Failed",
+                    ("skipped", true) => "Atlandı",
+                    ("skipped", false) => "Skipped",
+                    ("restart", true) => "Yeniden başlatma bekleniyor",
+                    ("restart", false) => "Restart pending",
+                    (_, true) => "Bekliyor",
+                    (_, false) => "Waiting",
+                };
+                ui.label(format!("{}. {} · {status}", index + 1, names[index]));
+                if !detail.is_empty() {
+                    ui.colored_label(theme::colors(ui.ctx()).error, detail);
+                }
+            }
+            if let Some(code) = self.repair_exit {
+                ui.weak(format!(
+                    "{} {code}",
+                    if tr { "Çıkış kodu" } else { "Exit code" }
+                ));
+            }
+        });
+    }
 }
 
 impl eframe::App for Toolkit {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let colors = theme::colors(ui.ctx());
         self.pump();
         if let Some(tray) = &self.tray {
             let restoring = self.restore_requested.swap(false, Ordering::SeqCst);
@@ -609,14 +773,14 @@ impl eframe::App for Toolkit {
             .exact_size(210.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL)
+                    .fill(colors.surface)
                     .inner_margin(egui::Margin::symmetric(16, 9)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(label("activity", self.tr()))
-                            .color(CRIMSON)
+                            .color(colors.accent_text)
                             .strong(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -633,14 +797,19 @@ impl eframe::App for Toolkit {
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for line in &self.logs {
-                            ui.label(RichText::new(line).monospace().size(11.0).color(MUTED));
+                            ui.label(
+                                RichText::new(line)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(colors.muted),
+                            );
                         }
                     });
             });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
+                    .fill(colors.background)
                     .inner_margin(egui::Margin::same(20)),
             )
             .show(ui, |ui| {
@@ -656,6 +825,10 @@ impl eframe::App for Toolkit {
                             "https://github.com/musaoguzdeniz-cc/Windows-Maintenance-Toolkit",
                         );
                         ui.label(label("no_percent", self.tr()));
+                    }
+                    "windows_update" => {
+                        self.repair_progress(ui);
+                        self.category(ui);
                     }
                     _ => self.category(ui),
                 });
