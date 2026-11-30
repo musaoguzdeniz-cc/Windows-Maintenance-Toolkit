@@ -1,6 +1,6 @@
 [package]
 name = "windows-maintenance-toolkit"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2024"
 description = "Bilingual Windows maintenance and diagnostics command center"
 
